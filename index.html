@@ -161,8 +161,6 @@
             <li><a href="https://www.zerogpt.com/" target="_blank"><span class="material-icons">psychology</span>Detect AI</a></li>
             <li><a href="https://gemini.google.com/app"><span class="material-icons">smart_toy</span>Gemini AI</a></li>
             <li><a href="https://middelfart-kommune.eu.ps.cloudstream.ricoh.com/main#!leftnav.id=myDocuments&detail.type=my_documents"><span class="material-icons">print</span>Printer</a></li>
-            <li><a href=""><span class="material-icons">smart_toy</span>Gemini AI</a></li>
-
 
         </ul>
     </div>
@@ -173,6 +171,114 @@
 <p1> Tak for nu </p1>
 
 </div>
+
+
+<!-- CHATBOT (AI i browseren) -->
+<style>
+    #chatOpen { position: fixed; right: 24px; bottom: 24px; width: 60px; height: 60px; border-radius: 50%; border: 0; background: #00aaff; color: #000; cursor: pointer; box-shadow: 0 0 14px #00aaff; z-index: 10; }
+    #chatPanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100%); box-sizing: border-box; padding: 16px; background: #1a1a1a; border-left: 3px solid #00aaff; display: flex; flex-direction: column; gap: 10px; z-index: 11; }
+    #chatPanel[hidden] { display: none; }
+    #chatPanel button, #chatPanel select, #chatInput { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid #333; background: #111; color: #e6e6e6; }
+    #chatPanel button { cursor: pointer; }
+    #chatPanel button:disabled { opacity: 0.45; cursor: default; }
+    .chatRow { display: flex; gap: 8px; align-items: center; }
+    .chatRow > .grow { flex: 1; min-width: 0; }
+    #chatStatus { font-size: 0.85rem; color: #aaa; }
+    #chatLog { flex: 1; overflow-y: auto; }
+    .msg { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border-radius: 10px; margin: 8px 0; background: #111; }
+    .msg.user { background: #00476b; margin-left: 40px; }
+</style>
+
+<button id="chatOpen" type="button" aria-label="Åbn chat"><span class="material-icons">chat</span></button>
+
+<aside id="chatPanel" aria-label="Chatbot" hidden>
+    <div class="chatRow"><strong class="grow">Skolehjælper</strong><button id="chatClose" type="button" aria-label="Luk chat">✕</button></div>
+    <div class="chatRow">
+        <select id="chatModel" class="grow" aria-label="Vælg model">
+            <option value="gemma-2-2b-it-q4f32_1-MLC">Gemma 2 2B (større)</option>
+            <option value="Llama-3.2-1B-Instruct-q4f32_1-MLC">Llama 3.2 1B (mindre)</option>
+        </select>
+        <button id="chatStart" type="button">Start AI</button>
+    </div>
+    <div id="chatStatus" role="status">Første gang hentes modellen. Det er en stor download.</div>
+    <div id="chatLog" aria-live="polite"></div>
+    <form id="chatForm" class="chatRow">
+        <input id="chatInput" class="grow" placeholder="Skriv et spørgsmål…" autocomplete="off" disabled>
+        <button id="chatSend" disabled>Send</button>
+    </form>
+    <div id="chatNote" style="font-size:0.8rem;color:#aaa">AI kan tage fejl. Tjek altid svarene.</div>
+</aside>
+
+<script type="module">
+    const $ = id => document.getElementById(id);
+    const links = [...document.querySelectorAll('.box a')].map(a => a.lastChild.textContent.trim()).join(', ');
+    const history = [];
+    let engine = null;
+
+    $('chatOpen').onclick = () => { $('chatPanel').hidden = false; };
+    $('chatClose').onclick = () => { $('chatPanel').hidden = true; };
+
+    function add(role, text) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + role;
+        div.textContent = text;
+        $('chatLog').append(div);
+        $('chatLog').scrollTop = $('chatLog').scrollHeight;
+        return div;
+    }
+
+    $('chatStart').onclick = async () => {
+        if (!navigator.gpu || !(await navigator.gpu.requestAdapter())) {
+            $('chatStatus').textContent = 'Denne computer eller browser understøtter ikke WebGPU. Prøv en nyere Chrome eller Edge.';
+            return;
+        }
+        $('chatStart').disabled = $('chatModel').disabled = true;
+        $('chatStatus').textContent = 'Henter AI…';
+        try {
+            const webllm = await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm');
+            engine = await webllm.CreateMLCEngine($('chatModel').value, {
+                initProgressCallback: p => { $('chatStatus').textContent = Math.round(p.progress * 100) + ' % – ' + p.text; }
+            });
+            $('chatStatus').textContent = 'AI er klar.';
+            $('chatInput').disabled = $('chatSend').disabled = false;
+            $('chatInput').focus();
+        } catch (e) {
+            console.error(e);
+            $('chatStatus').textContent = 'Kunne ikke starte AI: ' + e.message;
+            $('chatStart').disabled = $('chatModel').disabled = false;
+        }
+    };
+
+    $('chatForm').onsubmit = async e => {
+        e.preventDefault();
+        const question = $('chatInput').value.trim();
+        if (!question || !engine || $('chatSend').disabled) return;
+        $('chatInput').value = '';
+        $('chatSend').disabled = true;
+        add('user', question);
+        const answer = add('bot', '…');
+
+        // Instruktionen sættes foran første besked, da Gemma ikke har en særskilt systemrolle
+        const rules = 'Du er en hjælper på en skoleportal. Svar kort på dansk. Sig det, hvis du er i tvivl. Portalen har links til: ' + links + '.';
+        const recent = [...history.slice(-6), { role: 'user', content: question }];
+        const messages = recent.map((m, i) => i === 0 ? { role: m.role, content: rules + '\n\n' + m.content } : m);
+
+        try {
+            let text = '';
+            const stream = await engine.chat.completions.create({ messages, stream: true, temperature: 0.4, max_tokens: 400 });
+            for await (const chunk of stream) {
+                text += chunk.choices[0]?.delta?.content || '';
+                answer.textContent = text;
+                $('chatLog').scrollTop = $('chatLog').scrollHeight;
+            }
+            history.push({ role: 'user', content: question }, { role: 'assistant', content: text });
+        } catch (err) {
+            console.error(err);
+            answer.textContent = 'Der skete en fejl. Prøv at genindlæse siden.';
+        }
+        $('chatSend').disabled = false;
+    };
+</script>
 
 </body>
 </html>
